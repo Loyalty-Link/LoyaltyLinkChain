@@ -2,7 +2,7 @@
 
 This repository contains the LoyaltyLink Solidity contract, Hardhat configuration, deployment scripts, and tests. The contract handles points, purchases, and simulated obligations between demo partners. See [the prototype specification](docs/spec.md) for the business rules and interface.
 
-For the complete demo, clone this repository as `loyaltylink-chain` next to the UI repository and run `docker compose up --build --wait` in the UI repository.
+For the complete demo, clone this repository as `LoyaltyLinkChain` next to `LoyaltyLinkUI`. Run `docker compose up --build --wait` from the `LoyaltyLinkUI` directory.
 
 To develop and test the contract independently, use Node.js 24 and npm:
 
