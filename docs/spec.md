@@ -1,6 +1,6 @@
 # LoyaltyLink demo specification
 
-LoyaltyLink connects the separate loyalty programmes of a café, a gym and a cinema. A customer earns points after a partner confirms a simulated purchase, manually exchanges points in the app, and applies the destination partner's points to a new purchase. The same app provides a customer view and a partner portal. Use one Solidity contract and a single local Hardhat development chain. The contract restricts partner operations by account. Compose runs `chain` and `web` on one PC with local test accounts.
+LoyaltyLink connects the separate loyalty programmes of a café, a gym and a cinema. A customer earns points after a partner confirms a simulated purchase, manually exchanges points in the app, and applies the destination partner's points to a new purchase. The same app provides a customer view and a partner portal. Four Besu QBFT validators run on one PC and share one Solidity contract. The contract restricts partner operations by account.
 
 ## Business rules
 
@@ -8,7 +8,7 @@ LoyaltyLink connects the separate loyalty programmes of a café, a gym and a cin
 - A partner opens a purchase for a specific customer and a positive price. The customer may redeem that partner's points once per open purchase. The maximum number of points is the price divided by the redemption value, rounded up. The discount is capped at the price. A fully covered purchase leaves zero cents payable, including when a final whole point covers the remaining fraction. The partner closes the purchase, confirming the simulated payment, and the contract awards points once based on the amount actually paid. A fully covered purchase earns zero points.
 - Exchange is manual and atomic. Every enabled direction uses a fixed rational rate. The demo enables all six directions based on redemption value, e.g. 100 café points become 50 cinema points. Fractional output rounds down. The contract rejects zero output and respects the minimum output accepted by the customer. Balances are scoped to the customer and issuing partner.
 - At exchange, the source partner owes the destination partner the redemption value of the credited points. Record the cumulative obligation in cents for that directed pair. Redemption does not create another obligation. Monetary settlement and purchase payments are simulated. The demo has no commission, expiry or refund flow.
-- Wallets are represented by distinct test addresses for each partner and the customer. The development node supplies unlocked demo accounts. The web app talks to a local RPC proxy and the contract checks the sender's roles. This single-node setup demonstrates contract permissions.
+- Wallets are represented by distinct test addresses for each partner and the customer. On Besu, the web app signs transactions for these demo accounts and submits them via a local RPC proxy. The contract checks the sender's role independently of the validator used.
 
 ## Contract interface
 
@@ -37,7 +37,7 @@ Log events with exactly these argument names and indexing:
 
 ## Runtime configuration for the web app
 
-Fetch `/config/loyalty.json` at startup. The deployer supplies `address` (contract), `abi` (JSON ABI array), `chainId` (number), `deploymentBlock` (block number as a number), `customer` (address), `partners` (array of `{id, name, address}` in café, gym, cinema order, with IDs `cafe`, `gym`, `cinema`). JSON RPC is the same-origin `/rpc` endpoint inside the browser. The app can sign through Hardhat's unlocked test accounts via that endpoint. The web server binds to host loopback in Compose.
+Fetch `/config/loyalty.json` at startup. The deployer supplies `address` (contract), `abi` (JSON ABI array), `chainId` (number), `deploymentBlock` (number), `customer` (address), and `partners` (array of `{id, name, address}` with IDs `cafe`, `gym`, `cinema`). The Besu configuration adds `genesisHash` and `demoKeys` (customer and partner signing keys indexed by address). The browser sends signed transactions to a same-origin endpoint under `/rpc/` with one path for each validator: `cafe`, `cinema`, `gym`, and `operator`. The web server binds to host loopback. Local Hardhat development keeps the unlocked accounts and single `/rpc` path.
 
 ## Acceptance scenario
 

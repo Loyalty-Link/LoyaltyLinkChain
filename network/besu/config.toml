@@ -1,0 +1,13 @@
+data-path="/var/lib/besu"
+genesis-file="/network/genesis.json"
+static-nodes-file="/network/static-nodes.json"
+node-private-key-file="/validator/key"
+discovery-enabled=false
+nat-method="NONE"
+sync-mode="FULL"
+sync-min-peers=1
+
+rpc-http-enabled=true
+rpc-http-host="0.0.0.0"
+rpc-http-api=["ETH","NET","WEB3"]
+host-allowlist=["localhost","127.0.0.1","cafe","cinema","gym","operator"]
