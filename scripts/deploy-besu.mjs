@@ -13,10 +13,9 @@ const rpcUrls = process.env.LOYALTY_BESU_RPC_URLS?.split(",") ?? nodes.map((node
 const bootstrapDir = process.env.LOYALTY_BOOTSTRAP_DIR ?? "/bootstrap";
 const keys = JSON.parse(await readFile(join(bootstrapDir, "keys.json"), "utf8")).accounts;
 const admin = privateKeyToAccount(keys.admin);
-const customer = privateKeyToAccount(keys.customer).address;
 const partners = definitions.map(({ id, name }) => ({ id, name, address: privateKeyToAccount(keys[id]).address }));
 const { abi, bytecode } = await readArtifact();
-const args = [partners.map(({ address }) => address), definitions.map(({ redemptionValue }) => redemptionValue), 10n, 100n];
+const args = [partners.map(({ address }) => address), definitions.map(({ redemptionValue }) => redemptionValue), 10n];
 
 const endpoints = rpcUrls.map((url) => {
   const transport = http(url, { retryCount: 0, timeout: 2500 });
@@ -43,7 +42,9 @@ async function findReadyNode() {
 
 const { client, wallet } = await findReadyNode();
 const { hash: genesisHash } = await client.getBlock({ blockNumber: 0n });
-const deploymentFile = join(bootstrapDir, "deployment.json");
+// The expiring-points contract must have its own deployment.
+// Keep the legacy journal and blockchain data intact; restarts reuse this version.
+const deploymentFile = join(bootstrapDir, "deployment-v3.json");
 let deployment;
 try {
   deployment = JSON.parse(await readFile(deploymentFile, "utf8"));
@@ -101,6 +102,5 @@ for (const [fromIndex, from] of partners.entries()) {
 }
 
 await publishConfig({
-  address, abi, chainId: chain.id, genesisHash, deploymentBlock: Number(receipt.blockNumber), customer, partners,
-  demoKeys: Object.fromEntries([[customer, keys.customer], ...partners.map(({ id, address: partner }) => [partner, keys[id]])]),
+  address, abi, chainId: chain.id, genesisHash, deploymentBlock: Number(receipt.blockNumber), partners,
 });
