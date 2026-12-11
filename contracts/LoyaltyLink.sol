@@ -52,6 +52,9 @@ contract LoyaltyLink {
     }
 
     uint256 public constant POINT_VALIDITY = 365 days;
+    mapping(address => uint256) public pointValidity;
+
+    event PointValidityUpdated(address indexed partner, uint256 validityDays);
 
     address private immutable admin;
     uint256 private immutable earnPointsPerEuro;
@@ -83,7 +86,20 @@ contract LoyaltyLink {
                 revert InvalidConfiguration();
             }
             redemptionCentsPerPoint[partner] = value;
+            pointValidity[partner] = POINT_VALIDITY;
         }
+    }
+
+    function setPointValidity(uint256 validityDays) external {
+        if (redemptionCentsPerPoint[msg.sender] == 0)
+            revert UnauthorisedPartner();
+
+        if (validityDays == 0 || validityDays > 3650)
+            revert InvalidConfiguration();
+
+        pointValidity[msg.sender] = validityDays * 1 days;
+
+        emit PointValidityUpdated(msg.sender, validityDays);
     }
 
     function setRate(address fromPartner, address toPartner, uint256 numerator, uint256 denominator) external {
@@ -191,7 +207,7 @@ contract LoyaltyLink {
         uint256 pointsEarned = paidCents * earnPointsPerEuro / 100;
         PointWallet storage wallet = pointWallets[purchase.customer][purchase.partner];
         _discardExpired(wallet);
-        _credit(wallet, block.timestamp + POINT_VALIDITY, pointsEarned);
+        _credit(wallet, block.timestamp + pointValidity[purchase.partner], pointsEarned);
         emit PurchaseCompleted(purchaseId, purchase.partner, purchase.customer, paidCents, pointsEarned);
     }
 
