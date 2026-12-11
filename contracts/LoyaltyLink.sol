@@ -39,13 +39,26 @@ contract LoyaltyLink {
         bool completed;
     }
 
+    // Each expiry timestamp is a bucket in an ordered linked list.
+    struct PointLot {
+        uint256 points;
+        uint256 next;
+    }
+
+    struct PointWallet {
+        uint256 first;
+        uint256 last;
+        mapping(uint256 => PointLot) lots;
+    }
+
+    uint256 public constant POINT_VALIDITY = 365 days;
+
     address private immutable admin;
     uint256 private immutable earnPointsPerEuro;
-    uint256 private immutable maxPointsPerPurchase;
     uint256 private nextPurchaseId = 1;
 
     mapping(address partner => uint256 cents) public redemptionCentsPerPoint;
-    mapping(address customer => mapping(address partner => uint256 points)) public balanceOf;
+    mapping(address customer => mapping(address partner => PointWallet)) private pointWallets;
     mapping(address fromPartner => mapping(address toPartner => uint256 cents)) public obligationOf;
     mapping(address fromPartner => mapping(address toPartner => Rate)) private rates;
     mapping(uint256 purchaseId => Purchase) private purchases;
@@ -53,17 +66,15 @@ contract LoyaltyLink {
     constructor(
         address[] memory partnerAccounts,
         uint256[] memory redemptionValues,
-        uint256 pointsPerEuro,
-        uint256 issuanceCap
+        uint256 pointsPerEuro
     ) {
         if (
             partnerAccounts.length == 0 || partnerAccounts.length != redemptionValues.length
-                || pointsPerEuro == 0 || issuanceCap == 0
+                || pointsPerEuro == 0
         ) revert InvalidConfiguration();
 
         admin = msg.sender;
         earnPointsPerEuro = pointsPerEuro;
-        maxPointsPerPurchase = issuanceCap;
 
         for (uint256 i = 0; i < partnerAccounts.length; i++) {
             address partner = partnerAccounts[i];
@@ -100,16 +111,29 @@ contract LoyaltyLink {
         compensationCents = pointsOut * redemptionCentsPerPoint[toPartner];
     }
 
+    function balanceOf(address customer, address partner) public view returns (uint256 balance) {
+        PointWallet storage wallet = pointWallets[customer][partner];
+        for (uint256 expiry = wallet.first; expiry != 0; expiry = wallet.lots[expiry].next) {
+            if (expiry > block.timestamp) balance += wallet.lots[expiry].points;
+        }
+    }
+
+    function nextExpiry(address customer, address partner) external view returns (uint256 expiresAt, uint256 points) {
+        PointWallet storage wallet = pointWallets[customer][partner];
+        expiresAt = wallet.first;
+        while (expiresAt != 0 && expiresAt <= block.timestamp) {
+            expiresAt = wallet.lots[expiresAt].next;
+        }
+        if (expiresAt != 0) points = wallet.lots[expiresAt].points;
+    }
+
     function exchange(address fromPartner, address toPartner, uint256 pointsIn, uint256 minPointsOut) external {
         (uint256 pointsOut, uint256 compensationCents) = quoteExchange(fromPartner, toPartner, pointsIn);
         if (pointsOut == 0) revert ZeroExchangeOutput();
         if (pointsOut < minPointsOut) revert MinimumOutputNotMet();
 
-        uint256 sourceBalance = balanceOf[msg.sender][fromPartner];
-        if (sourceBalance < pointsIn) revert InsufficientPoints();
-
-        balanceOf[msg.sender][fromPartner] = sourceBalance - pointsIn;
-        balanceOf[msg.sender][toPartner] += pointsOut;
+        _discardExpired(pointWallets[msg.sender][toPartner]);
+        _spend(msg.sender, fromPartner, pointsIn, toPartner);
         obligationOf[fromPartner][toPartner] += compensationCents;
         emit PointsExchanged(msg.sender, fromPartner, toPartner, pointsIn, pointsOut, compensationCents);
     }
@@ -150,11 +174,9 @@ contract LoyaltyLink {
         if (purchase.priceCents % centsPerPoint != 0) pointsToCoverPrice++;
         if (points == 0 || points > pointsToCoverPrice) revert InvalidDiscount();
 
-        uint256 balance = balanceOf[msg.sender][purchase.partner];
-        if (balance < points) revert InsufficientPoints();
+        _spend(msg.sender, purchase.partner, points, address(0));
 
         uint256 discountCents = points == pointsToCoverPrice ? purchase.priceCents : points * centsPerPoint;
-        balanceOf[msg.sender][purchase.partner] = balance - points;
         purchase.redeemedPoints = points;
         purchase.discountCents = discountCents;
         emit PointsRedeemed(purchaseId, purchase.partner, msg.sender, points, discountCents);
@@ -167,9 +189,72 @@ contract LoyaltyLink {
 
         uint256 paidCents = purchase.priceCents - purchase.discountCents;
         uint256 pointsEarned = paidCents * earnPointsPerEuro / 100;
-        if (pointsEarned > maxPointsPerPurchase) pointsEarned = maxPointsPerPurchase;
-        balanceOf[purchase.customer][purchase.partner] += pointsEarned;
+        PointWallet storage wallet = pointWallets[purchase.customer][purchase.partner];
+        _discardExpired(wallet);
+        _credit(wallet, block.timestamp + POINT_VALIDITY, pointsEarned);
         emit PurchaseCompleted(purchaseId, purchase.partner, purchase.customer, paidCents, pointsEarned);
+    }
+
+    function _discardExpired(PointWallet storage wallet) private {
+        while (wallet.first != 0 && wallet.first <= block.timestamp) {
+            _removeFirst(wallet);
+        }
+    }
+
+    function _removeFirst(PointWallet storage wallet) private {
+        uint256 expiry = wallet.first;
+        wallet.first = wallet.lots[expiry].next;
+        delete wallet.lots[expiry];
+        if (wallet.first == 0) wallet.last = 0;
+    }
+
+    function _credit(PointWallet storage wallet, uint256 expiry, uint256 points) private {
+        if (points == 0) return;
+        if (wallet.lots[expiry].points != 0) {
+            wallet.lots[expiry].points += points;
+            return;
+        }
+
+        wallet.lots[expiry].points = points;
+        if (wallet.first == 0) {
+            wallet.first = expiry;
+            wallet.last = expiry;
+        } else if (expiry < wallet.first) {
+            wallet.lots[expiry].next = wallet.first;
+            wallet.first = expiry;
+        } else if (expiry > wallet.last) {
+            wallet.lots[wallet.last].next = expiry;
+            wallet.last = expiry;
+        } else {
+            uint256 previous = wallet.first;
+            while (wallet.lots[previous].next < expiry) {
+                previous = wallet.lots[previous].next;
+            }
+            wallet.lots[expiry].next = wallet.lots[previous].next;
+            wallet.lots[previous].next = expiry;
+        }
+    }
+
+    // Consume earliest-expiring points first. Exchanged points retain their expiry.
+    // Allocate rounding across lots from the earliest expiry, without changing the total quote.
+    function _spend(address customer, address partner, uint256 remaining, address destination) private {
+        PointWallet storage source = pointWallets[customer][partner];
+        Rate storage rate = rates[partner][destination];
+        _discardExpired(source);
+        while (remaining != 0) {
+            uint256 expiry = source.first;
+            if (expiry == 0) revert InsufficientPoints();
+            PointLot storage lot = source.lots[expiry];
+            uint256 spent = remaining < lot.points ? remaining : lot.points;
+            if (destination != address(0)) {
+                uint256 output = remaining * rate.numerator / rate.denominator
+                    - (remaining - spent) * rate.numerator / rate.denominator;
+                _credit(pointWallets[customer][destination], expiry, output);
+            }
+            remaining -= spent;
+            lot.points -= spent;
+            if (lot.points == 0) _removeFirst(source);
+        }
     }
 
     function _openPurchase(uint256 purchaseId) private view returns (Purchase storage purchase) {

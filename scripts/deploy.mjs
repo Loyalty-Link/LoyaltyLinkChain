@@ -32,7 +32,7 @@ export async function deployDemo() {
   const { abi, bytecode } = await readArtifact();
   const deployment = await wallet.deployContract({
     account: admin, abi, bytecode,
-    args: [partners.map(({ address }) => address), definitions.map(({ redemptionValue }) => redemptionValue), 10n, 100n],
+    args: [partners.map(({ address }) => address), definitions.map(({ redemptionValue }) => redemptionValue), 10n],
   });
   const receipt = await publicClient.waitForTransactionReceipt({ hash: deployment });
   const address = receipt.contractAddress;
@@ -54,6 +54,6 @@ export async function deployDemo() {
 
   await publishConfig({
     address, abi, chainId: await publicClient.getChainId(),
-    deploymentBlock: Number(receipt.blockNumber), customer, partners,
+    deploymentBlock: Number(receipt.blockNumber), partners,
   });
 }

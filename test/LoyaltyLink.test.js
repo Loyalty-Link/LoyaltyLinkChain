@@ -4,7 +4,12 @@ import hre from "hardhat";
 import { parseEventLogs } from "viem";
 
 const network = hre.network;
-const { viem } = await (network.create ? network.create() : network.connect());
+const { viem, provider } = await (network.create ? network.create() : network.connect());
+
+async function advanceTo(timestamp) {
+  await provider.request({ method: "evm_setNextBlockTimestamp", params: [Number(timestamp)] });
+  await provider.request({ method: "evm_mine", params: [] });
+}
 
 async function fixture() {
   const [admin, cafe, gym, cinema, customer, outsider] = await viem.getWalletClients();
@@ -12,7 +17,6 @@ async function fixture() {
     [cafe.account.address, gym.account.address, cinema.account.address],
     [1n, 1n, 2n],
     10n,
-    100n,
   ]);
   const c = cafe.account.address;
   const g = gym.account.address;
@@ -40,6 +44,25 @@ async function fixture() {
 }
 
 describe("LoyaltyLink", () => {
+  it("isolates two customers' balances, purchases, exchanges and redemption permissions", async () => {
+    const { contract, cafe, cinema, customer, outsider, c, m, u, earnCafePoints } = await fixture();
+    const second = outsider.account.address;
+    await earnCafePoints();
+    await contract.write.createPurchase([second, 300n], { account: cafe.account });
+    await contract.write.completePurchase([2n], { account: cafe.account });
+    assert.equal(await contract.read.balanceOf([u, c]), 100n);
+    assert.equal(await contract.read.balanceOf([second, c]), 30n);
+    await contract.write.exchange([c, m, 100n, 50n], { account: customer.account });
+    assert.equal(await contract.read.balanceOf([second, c]), 30n);
+    assert.equal(await contract.read.balanceOf([second, m]), 0n);
+    await contract.write.createPurchase([u, 200n], { account: cinema.account });
+    await assert.rejects(contract.write.redeem([3n, 1n], { account: outsider.account }), /WrongCustomer/);
+    await contract.write.redeem([3n, 50n], { account: customer.account });
+    assert.equal((await contract.read.purchaseOf([3n]))[1].toLowerCase(), u.toLowerCase());
+    assert.equal((await contract.read.purchaseOf([2n]))[1].toLowerCase(), second.toLowerCase());
+    assert.equal(await contract.read.balanceOf([second, c]), 30n);
+  });
+
   it("awards café points, exchanges them atomically, records compensation and applies a partial cinema discount", async () => {
     const { contract, cafe, cinema, customer, c, m, u, earnCafePoints, readEvent } = await fixture();
     const earned = await readEvent(await earnCafePoints(), "PurchaseCompleted");
@@ -163,13 +186,78 @@ describe("LoyaltyLink", () => {
     assert.equal(await contract.read.balanceOf([u, m]), 25n);
   });
 
-  it("rounds down and caps points earned from confirmed payments", async () => {
+  it("expires earned points after exactly 365 days and spends the oldest first", async () => {
+    const { contract, cafe, customer, c, u, earnCafePoints } = await fixture();
+    const hash = await earnCafePoints();
+    const publicClient = await viem.getPublicClient();
+    const receipt = await publicClient.waitForTransactionReceipt({ hash });
+    const block = await publicClient.getBlock({ blockNumber: receipt.blockNumber });
+    const [firstExpiry, firstPoints] = await contract.read.nextExpiry([u, c]);
+    assert.equal(firstPoints, 100n);
+    assert.equal(await contract.read.POINT_VALIDITY(), 365n * 86400n);
+    assert.equal(firstExpiry, block.timestamp + 365n * 86400n);
+    await advanceTo(firstExpiry - 300n * 86400n);
+    await contract.write.createPurchase([u, 1000n], { account: cafe.account });
+    await contract.write.completePurchase([2n], { account: cafe.account });
+    await contract.write.createPurchase([u, 500n], { account: cafe.account });
+    await contract.write.redeem([3n, 40n], { account: customer.account });
+    assert.deepEqual(await contract.read.nextExpiry([u, c]), [firstExpiry, 60n]);
+    await advanceTo(firstExpiry - 1n);
+    assert.equal(await contract.read.balanceOf([u, c]), 160n);
+    await advanceTo(firstExpiry);
+    assert.equal(await contract.read.balanceOf([u, c]), 100n);
+    const [secondExpiry, secondPoints] = await contract.read.nextExpiry([u, c]);
+    assert.ok(secondExpiry > firstExpiry);
+    assert.equal(secondPoints, 100n);
+    await advanceTo(secondExpiry);
+    assert.equal(await contract.read.balanceOf([u, c]), 0n);
+    assert.deepEqual(await contract.read.nextExpiry([u, c]), [0n, 0n]);
+    await contract.write.createPurchase([u, 100n], { account: cafe.account });
+    await assert.rejects(contract.write.redeem([4n, 1n], { account: customer.account }), /InsufficientPoints/);
+  });
+
+  it("preserves the original expiration across exchange, including mixed lots and rounding", async () => {
+    const { contract, cafe, cinema, customer, c, m, u } = await fixture();
+    await contract.write.createPurchase([u, 10n], { account: cafe.account });
+    await contract.write.completePurchase([1n], { account: cafe.account });
+    const [firstExpiry] = await contract.read.nextExpiry([u, c]);
+    await advanceTo(firstExpiry - 300n * 86400n);
+    await contract.write.createPurchase([u, 30n], { account: cafe.account });
+    await contract.write.completePurchase([2n], { account: cafe.account });
+    await contract.write.createPurchase([u, 100n], { account: cinema.account });
+    await contract.write.completePurchase([3n], { account: cinema.account });
+    await contract.write.exchange([c, m, 4n, 2n], { account: customer.account });
+    assert.equal(await contract.read.balanceOf([u, c]), 0n);
+    assert.equal(await contract.read.balanceOf([u, m]), 12n);
+    assert.deepEqual(await contract.read.nextExpiry([u, m]), [firstExpiry, 1n]);
+    await advanceTo(firstExpiry);
+    assert.equal(await contract.read.balanceOf([u, m]), 11n);
+    assert.equal(await contract.read.obligationOf([c, m]), 4n);
+  });
+
+  it("cannot exchange expired points and failed spending leaves valid lots intact", async () => {
+    const { contract, cafe, customer, c, m, u, earnCafePoints } = await fixture();
+    await earnCafePoints();
+    const [firstExpiry] = await contract.read.nextExpiry([u, c]);
+    await advanceTo(firstExpiry - 100n * 86400n);
+    await contract.write.createPurchase([u, 100n], { account: cafe.account });
+    await contract.write.completePurchase([2n], { account: cafe.account });
+    await advanceTo(firstExpiry);
+    await assert.rejects(contract.write.exchange([c, m, 12n, 6n], { account: customer.account }), /InsufficientPoints/);
+    assert.equal(await contract.read.balanceOf([u, c]), 10n);
+    assert.equal(await contract.read.balanceOf([u, m]), 0n);
+    assert.equal(await contract.read.obligationOf([c, m]), 0n);
+    await contract.write.exchange([c, m, 10n, 5n], { account: customer.account });
+    assert.equal(await contract.read.balanceOf([u, m]), 5n);
+  });
+
+  it("awards uncapped points from confirmed payments and rounds down", async () => {
     const { contract, gym, g, u } = await fixture();
     await contract.write.createPurchase([u, 100_000n], { account: gym.account });
     await contract.write.completePurchase([1n], { account: gym.account });
-    assert.equal(await contract.read.balanceOf([u, g]), 100n);
+    assert.equal(await contract.read.balanceOf([u, g]), 10_000n);
     await contract.write.createPurchase([u, 109n], { account: gym.account });
     await contract.write.completePurchase([2n], { account: gym.account });
-    assert.equal(await contract.read.balanceOf([u, g]), 110n);
+    assert.equal(await contract.read.balanceOf([u, g]), 10_010n);
   });
 });
