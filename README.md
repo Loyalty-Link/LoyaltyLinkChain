@@ -10,7 +10,7 @@ The Compose stack starts four directly connected QBFT validators: Café, Cinema,
 
 Customers generate their own signing identities in the UI. Partner keys are not published in the app configuration; the trusted local operator can import them using the instructions in the UI README. No contract redeployment or centralized user database is needed for new customers.
 
-Contract changes apply to new deployments only. The expiring-points contract uses a separate `deployment-v3.json` journal, so it is deployed once on the existing Besu network and then reused on restart. The old contract and its ledger remain on-chain; balances and purchase history are not migrated into the new contract. To deploy the updated contract on a running demo, run `docker compose build init` and then `docker compose run --rm --no-deps deploy` from the UI repository, then rebuild the web container with `docker compose up -d --build web` and reload the app. Do not remove the existing Docker volumes.
+    Contract changes apply to new deployments only. The contract with configurable point validity uses `deployment-v4.json`. It is deployed once on the existing Besu network and reused on restart. When deploying a changed contract build, use a new journal version so the published ABI matches the deployed bytecode. The old contract and its ledger remain on-chain; balances and purchase history are not migrated into the new contract. To deploy the updated contract on a running demo, run `docker compose build init` and then `docker compose run --rm --no-deps deploy` from the UI repository, then rebuild the web container with `docker compose up -d --build web` and reload the app. Do not remove the existing Docker volumes.
 
 ## Contract development
 

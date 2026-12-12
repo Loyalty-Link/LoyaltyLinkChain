@@ -2,7 +2,7 @@ import { readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  createPublicClient, createWalletClient, encodeDeployData, http, keccak256,
+  createPublicClient, createWalletClient, encodeDeployData, http, keccak256, parseTransaction,
   TransactionReceiptNotFoundError,
 } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -42,9 +42,9 @@ async function findReadyNode() {
 
 const { client, wallet } = await findReadyNode();
 const { hash: genesisHash } = await client.getBlock({ blockNumber: 0n });
-// The expiring-points contract must have its own deployment.
+// Bump the journal version when deploying changed contract bytecode.
 // Keep the legacy journal and blockchain data intact; restarts reuse this version.
-const deploymentFile = join(bootstrapDir, "deployment-v3.json");
+const deploymentFile = join(bootstrapDir, "deployment-v4.json");
 let deployment;
 try {
   deployment = JSON.parse(await readFile(deploymentFile, "utf8"));
@@ -54,8 +54,11 @@ try {
 if (deployment && deployment.genesisHash !== genesisHash) {
   throw new Error("The deployment journal belongs to a different Besu genesis block.");
 }
+const data = encodeDeployData({ abi, bytecode, args });
+if (deployment && parseTransaction(deployment.serializedTransaction).data !== data) {
+  throw new Error("The deployment journal was created for a different contract build. Use a new journal version before deploying the updated contract.");
+}
 if (!deployment) {
-  const data = encodeDeployData({ abi, bytecode, args });
   const transaction = await wallet.prepareTransactionRequest({ data, type: "legacy" });
   const serializedTransaction = await admin.signTransaction(transaction);
   deployment = { genesisHash, serializedTransaction, hash: keccak256(serializedTransaction) };
